@@ -2,11 +2,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 
-// API configuration for local development and production
-const API = import.meta.env.VITE_API_URL ||
-  (import.meta.env.DEV
-    ? 'http://localhost:5000/api'
-    : '/api');
+const API =
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.DEV ? 'http://localhost:5000/api' : '/api');
 
 const api = axios.create({
   baseURL: API,
@@ -14,14 +12,11 @@ const api = axios.create({
 });
 
 function getErrorMessage(error, fallback) {
-  if (error.response?.status === 401 || error.response?.status === 403) {
-    return error.response.data?.message ||
-      'Your session has expired. Please log in again.';
-  }
-
-  return error.response?.data?.message ||
+  return (
+    error.response?.data?.message ||
     error.message ||
-    fallback;
+    fallback
+  );
 }
 
 export default function App() {
@@ -39,9 +34,21 @@ export default function App() {
   const [students, setStudents] = useState([]);
   const [name, setName] = useState('');
   const [course, setCourse] = useState('');
+
+  const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [messageType, setMessageType] = useState('info');
-  const [busy, setBusy] = useState(false);
+
+  const [editingStudentId, setEditingStudentId] = useState(null);
+  const [loginVisible, setLoginVisible] = useState(false);
+
+  const [popup, setPopup] = useState({
+    show: false,
+    title: '',
+    message: '',
+    type: 'error',
+    duplicateStudent: null
+  });
 
   const authConfig = useMemo(
     () => ({
@@ -57,25 +64,60 @@ export default function App() {
     setMessageType(type);
   };
 
-  // Logout
-  const logout = useCallback(
-    (reason = 'You have been logged out.') => {
-      localStorage.removeItem('token');
-      localStorage.removeItem('username');
+  const showPopup = (
+    title,
+    popupMessage,
+    type = 'error',
+    duplicateStudent = null
+  ) => {
+    setPopup({
+      show: true,
+      title,
+      message: popupMessage,
+      type,
+      duplicateStudent
+    });
+  };
 
-      setToken('');
-      setCurrentUser('');
-      setStudents([]);
+  const closePopup = () => {
+    setPopup({
+      show: false,
+      title: '',
+      message: '',
+      type: 'error',
+      duplicateStudent: null
+    });
+  };
 
-      notify(reason, 'info');
-    },
-    []
-  );
+  useEffect(() => {
+    if (!popup.show) return;
 
-  // Fetch student records
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') closePopup();
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [popup.show]);
+
+  const logout = useCallback((reason = '') => {
+    localStorage.removeItem('token');
+    localStorage.removeItem('username');
+
+    setToken('');
+    setCurrentUser('');
+    setStudents([]);
+    setName('');
+    setCourse('');
+    setEditingStudentId(null);
+    setLoginVisible(false);
+
+    if (reason) notify(reason, 'info');
+  }, []);
+
   const fetchStudents = useCallback(
     async (activeToken = token) => {
-      if (!activeToken) return;
+      if (!activeToken) return false;
 
       try {
         const response = await api.get('/students', {
@@ -85,35 +127,30 @@ export default function App() {
         });
 
         setStudents(response.data.students);
+        return true;
       } catch (error) {
         if (
           error.response?.status === 401 ||
           error.response?.status === 403
         ) {
-          logout(
-            'Your session has expired. Please log in again.'
-          );
+          logout('Your session has expired. Please sign in again.');
         } else {
           notify(
-            getErrorMessage(
-              error,
-              'Unable to fetch students.'
-            ),
+            getErrorMessage(error, 'Unable to load student records.'),
             'error'
           );
         }
+
+        return false;
       }
     },
     [token, logout]
   );
 
   useEffect(() => {
-    if (token) {
-      fetchStudents(token);
-    }
+    if (token) fetchStudents(token);
   }, [token, fetchStudents]);
 
-  // Login
   const handleLogin = async (event) => {
     event.preventDefault();
     setBusy(true);
@@ -127,393 +164,506 @@ export default function App() {
       const receivedToken = response.data.token;
 
       localStorage.setItem('token', receivedToken);
-      localStorage.setItem(
-        'username',
-        response.data.username
-      );
+      localStorage.setItem('username', response.data.username);
 
       setToken(receivedToken);
       setCurrentUser(response.data.username);
       setPassword('');
-
-      notify('Login successful. Welcome!', 'success');
+      setLoginVisible(false);
+      setMessage('');
     } catch (error) {
-      notify(
-        getErrorMessage(error, 'Login failed.'),
-        'error'
-      );
+      notify(getErrorMessage(error, 'Unable to sign in.'), 'error');
     } finally {
       setBusy(false);
     }
   };
 
-  // Add student
-  const addStudent = async (event) => {
+  const cancelEdit = () => {
+    setEditingStudentId(null);
+    setName('');
+    setCourse('');
+  };
+
+  const editStudent = (student) => {
+    setEditingStudentId(student.id);
+    setName(student.name);
+    setCourse(student.course);
+
+    document.getElementById('student-form')?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'center'
+    });
+  };
+
+  const saveStudent = async (event) => {
     event.preventDefault();
+
+    const cleanName = name.trim();
+    const cleanCourse = course.trim();
+
+    if (!cleanName || !cleanCourse) return;
+
     setBusy(true);
 
     try {
-      await api.post(
-        '/students',
-        {
-          name: name.trim(),
-          course: course.trim()
-        },
-        authConfig
-      );
+      if (editingStudentId !== null) {
+        await api.put(
+          `/students/${editingStudentId}`,
+          {
+            name: cleanName,
+            course: cleanCourse
+          },
+          authConfig
+        );
 
-      setName('');
-      setCourse('');
+        setEditingStudentId(null);
+        setName('');
+        setCourse('');
 
-      await fetchStudents();
+        await fetchStudents();
 
-      notify('Student added successfully.', 'success');
+        showPopup(
+          'Student Updated!',
+          'The student record has been successfully updated.',
+          'success'
+        );
+      } else {
+        await api.post(
+          '/students',
+          {
+            name: cleanName,
+            course: cleanCourse
+          },
+          authConfig
+        );
+
+        setName('');
+        setCourse('');
+
+        await fetchStudents();
+
+        showPopup(
+          'Student Added!',
+          'The new student record has been added successfully.',
+          'success'
+        );
+      }
     } catch (error) {
-      notify(
-        getErrorMessage(
-          error,
-          'Unable to add student.'
-        ),
-        'error'
-      );
+      if (error.response?.status === 409) {
+        showPopup(
+          'Duplicate Record!',
+          'A student with the same name and course already exists. No duplicate record was created.',
+          'error',
+          error.response.data?.duplicateStudent || {
+            name: cleanName,
+            course: cleanCourse
+          }
+        );
+      } else {
+        showPopup(
+          'Operation Failed',
+          getErrorMessage(error, 'Unable to save the student record.'),
+          'error'
+        );
+      }
     } finally {
       setBusy(false);
     }
   };
 
-  // Delete student
   const deleteStudent = async (id) => {
-    if (!window.confirm('Delete this student record?')) {
+    if (!window.confirm('Are you sure you want to delete this student?')) {
       return;
     }
 
     setBusy(true);
 
     try {
-      await api.delete(
-        `/students/${id}`,
-        authConfig
-      );
+      await api.delete(`/students/${id}`, authConfig);
+
+      if (editingStudentId === id) cancelEdit();
 
       await fetchStudents();
-
-      notify('Student deleted successfully.', 'success');
+      notify('Student record deleted successfully.', 'success');
     } catch (error) {
-      notify(
-        getErrorMessage(error, 'Delete failed.'),
-        'error'
-      );
+      notify(getErrorMessage(error, 'Unable to delete student.'), 'error');
     } finally {
       setBusy(false);
     }
   };
 
-  return (
-    <main className="page-shell">
+  const closeLogin = () => {
+    setLoginVisible(false);
+    setPassword('');
+    setMessage('');
+  };
 
-      <header className="topbar">
-        <a
-          className="brand"
-          href="/"
-          aria-label="Student management home"
-        >
-          <span className="brand-mark">S</span>
-          <span>
-            Student<span className="brand-light">Desk</span>
+  return (
+    <main className={`app-shell ${token ? 'dashboard-mode' : 'landing-mode'}`}>
+
+      {/* NAVIGATION */}
+      <nav className="cinema-nav">
+        <a className="nav-brand" href="#home" aria-label="StudentDesk home">
+          <span className="nav-monogram">SD</span>
+          <span className="nav-brand-name">
+            Student<span>Desk</span>
           </span>
         </a>
 
-        <span className="topbar-tag">
-          JWT AUTHENTICATION DEMO
-        </span>
-      </header>
-
-      <section className="hero">
-        <div>
-          <p className="eyebrow">
-            ACADEMIC RECORDS · SECURE ACCESS
-          </p>
-
-          <h1>
-            Student management,
-            <br />
-            <span>made straightforward.</span>
-          </h1>
-
-          <p className="hero-copy">
-            A full-stack demonstration of React,
-            Express REST APIs and JSON Web Token authentication.
-          </p>
+        <div className="nav-links">
+          <a href="#home">Overview</a>
+          {token && <a href="#records">Records</a>}
+          {token && <a href="#manage">Manage</a>}
         </div>
 
-        <div className="hero-orbit" aria-hidden="true">
-          <div className="orbit-inner">✦</div>
+        <div className="nav-right">
+          {token ? (
+            <>
+              <span className="nav-user">
+                <span className="live-dot" />
+                {currentUser || 'Admin'}
+              </span>
+              <button
+                className="nav-contact"
+                onClick={() => logout('You have been signed out.')}
+                disabled={busy}
+              >
+                Sign out
+              </button>
+            </>
+          ) : (
+            <button
+              className="nav-contact"
+              onClick={() => setLoginVisible(true)}
+            >
+              Sign in <span>↗</span>
+            </button>
+          )}
         </div>
-      </section>
+      </nav>
 
-      {message && (
-        <div
-          className={`notice ${messageType}`}
-          role="status"
-        >
-          {message}
-        </div>
-      )}
+      {/* CINEMATIC LANDING PAGE */}
+      {!token && (
+        <section className="landing-hero" id="home">
+          <div className="hero-image-wrap">
+            <div className="portrait-backlight" />
+            <img
+              className="hero-portrait"
+              src="/studentdesk-hero.png"
+              alt="E. Krishna Rao Patro"
+              onError={(event) => {
+                console.error('StudentDesk portrait failed to load:', event.currentTarget.src);
+              }}
+            />
+          </div>
 
-      {!token ? (
-        <section className="login-layout">
+          <div className="hero-shade" />
+          <div className="hero-grain" />
 
-          <div className="login-card">
-            <div className="card-heading">
-              <div className="icon-tile">↗</div>
-
-              <div>
-                <p className="eyebrow">YOUR WORKSPACE</p>
-                <h2>Sign in</h2>
-              </div>
+          <div className="hero-copy-block">
+            <div className="hero-kicker">
+              <span className="live-dot" />
+              STUDENT RECORD MANAGEMENT SYSTEM
             </div>
 
-            <p className="muted">
-              Enter your credentials to access the student dashboard.
+            <h1>
+              Student
+              <br />
+              <span>Desk.</span>
+            </h1>
+
+            <p className="hero-description">
+              A smarter space to manage student records.
+              <br />
+              Secure access, simple operations and complete control.
             </p>
 
-            <form
-              onSubmit={handleLogin}
-              className="form-stack"
+            <button
+              className="hero-cta"
+              onClick={() => setLoginVisible(true)}
             >
-              <label htmlFor="username">Username</label>
+              Enter workspace
+              <span>↗</span>
+            </button>
+          </div>
 
+          <div className="hero-side-label">
+            SECURE · SIMPLE · STRUCTURED
+          </div>
+
+          <div className="hero-bottom">
+            <div className="hero-bottom-left">
+              <span className="hero-index">01 / 01</span>
+              <span className="hero-divider" />
+              <span>ACADEMIC MANAGEMENT</span>
+            </div>
+
+            <div className="hero-bottom-right">
+              <span>REACT</span>
+              <span>EXPRESS</span>
+              <span>JWT SECURITY</span>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* LOGIN MODAL */}
+      {!token && loginVisible && (
+        <div className="login-overlay" onClick={closeLogin}>
+          <section
+            className="login-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="login-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <button
+              className="login-close"
+              onClick={closeLogin}
+              aria-label="Close login"
+            >
+              ×
+            </button>
+
+            <div className="login-modal-top">
+              <span className="login-modal-mark">SD</span>
+              <span>STUDENTDESK ACCESS</span>
+            </div>
+
+            <p className="login-eyebrow">YOUR WORKSPACE</p>
+
+            <h2 id="login-title">
+              Welcome
+              <br />
+              <span>back.</span>
+            </h2>
+
+            <p className="login-subtitle">
+              Sign in to access your student management dashboard.
+            </p>
+
+            {message && (
+              <div className={`login-notice ${messageType}`}>
+                {message}
+              </div>
+            )}
+
+            <form onSubmit={handleLogin} className="cinema-form">
+              <label htmlFor="username">USERNAME</label>
               <input
                 id="username"
                 autoComplete="username"
                 value={username}
-                onChange={(e) => setUsername(e.target.value)}
+                onChange={(event) => setUsername(event.target.value)}
                 placeholder="Enter username"
                 required
               />
 
-              <label htmlFor="password">Password</label>
-
+              <label htmlFor="password">PASSWORD</label>
               <input
                 id="password"
                 type="password"
                 autoComplete="current-password"
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(event) => setPassword(event.target.value)}
                 placeholder="Enter password"
                 required
               />
 
-              <button
-                className="primary-button"
-                type="submit"
-                disabled={busy}
-              >
-                {busy ? 'Signing in…' : 'Sign in'}
-                <span>→</span>
+              <button className="login-submit" type="submit" disabled={busy}>
+                {busy ? 'AUTHENTICATING...' : 'ACCESS WORKSPACE'}
+                <span>↗</span>
               </button>
             </form>
 
-            <div className="demo-credentials">
-              <strong>Demo credentials</strong>
-              <span>
-                Username: <code>admin</code>
-              </span>
-              <span>
-                Password: <code>admin123</code>
-              </span>
+            <div className="login-demo">
+              <span>DEMO ACCESS</span>
+              <p>admin <i>·</i> admin123</p>
             </div>
-          </div>
+          </section>
+        </div>
+      )}
 
-          <aside className="info-panel">
-            <p className="eyebrow">HOW ACCESS WORKS</p>
-
-            <h3>
-              Your session is protected by a signed token.
-            </h3>
-
-            <ul>
-              <li>
-                <span>01</span>
-                Credentials are checked by the Express server.
-              </li>
-              <li>
-                <span>02</span>
-                A signed JWT is returned after successful login.
-              </li>
-              <li>
-                <span>03</span>
-                Protected API requests include the Bearer token.
-              </li>
-            </ul>
-          </aside>
-
-        </section>
-      ) : (
-
-        <section className="dashboard">
-
-          <div className="dashboard-heading">
+      {/* DASHBOARD */}
+      {token && (
+        <section className="workspace" id="home">
+          <div className="workspace-heading">
             <div>
-              <p className="eyebrow">OVERVIEW</p>
-              <h2>Student dashboard</h2>
-
-              <p className="muted">
-                Signed in as{' '}
-                <strong>{currentUser || 'admin'}</strong>
+              <p className="workspace-kicker">CONTROL CENTRE / 01</p>
+              <h1>
+                Student<span> records.</span>
+              </h1>
+              <p className="workspace-description">
+                Manage your academic directory from one secure workspace.
               </p>
             </div>
 
-            <button
-              className="secondary-button"
-              onClick={() => logout()}
-              disabled={busy}
-            >
-              Log out ↗
-            </button>
+            <div className="workspace-session">
+              <span className="live-dot" />
+              SESSION ACTIVE
+              <small>{currentUser || 'Admin'}</small>
+            </div>
           </div>
 
-          <div className="stats-row">
-
-            <div className="stat-card">
-              <span className="stat-label">
-                TOTAL STUDENTS
-              </span>
-
-              <strong>{students.length}</strong>
-
-              <span className="stat-foot">
-                Records currently available
-              </span>
+          <div className="workspace-stats">
+            <div className="workspace-stat">
+              <span>01 / TOTAL RECORDS</span>
+              <strong>{String(students.length).padStart(2, '0')}</strong>
+              <small>Students in directory</small>
             </div>
 
-            <div className="stat-card">
-              <span className="stat-label">
-                SESSION STATUS
-              </span>
-
-              <strong className="status-live">
-                ● Active
-              </strong>
-
-              <span className="stat-foot">
-                JWT verified by server
-              </span>
+            <div className="workspace-stat">
+              <span>02 / AUTHENTICATION</span>
+              <strong>JWT</strong>
+              <small>Protected API session</small>
             </div>
 
+            <div className="workspace-stat">
+              <span>03 / ACCESS LEVEL</span>
+              <strong>ADMIN</strong>
+              <small>Full record management</small>
+            </div>
           </div>
 
-          <div className="dashboard-grid">
+          <div className="workspace-grid">
+            {/* ADD / EDIT */}
+            <section className="workspace-panel" id="manage">
+              <div className="panel-topline">
+                <span>
+                  {editingStudentId !== null ? 'EDIT EXISTING' : 'CREATE NEW'}
+                </span>
+                <span>
+                  {editingStudentId !== null
+                    ? `ID / ${editingStudentId}`
+                    : 'FORM / 01'}
+                </span>
+              </div>
 
-            <section className="panel add-panel">
-              <p className="eyebrow">NEW RECORD</p>
+              <h2>
+                {editingStudentId !== null ? 'Edit student.' : 'Add student.'}
+              </h2>
 
-              <h3>Add a student</h3>
-
-              <p className="muted">
-                Enter the student's details below.
+              <p className="panel-description">
+                {editingStudentId !== null
+                  ? 'Update the information associated with this record.'
+                  : 'Add a new student to your academic directory.'}
               </p>
 
               <form
-                onSubmit={addStudent}
-                className="form-stack"
+                id="student-form"
+                className="cinema-form workspace-form"
+                onSubmit={saveStudent}
               >
-                <label htmlFor="student-name">
-                  Student name
-                </label>
-
+                <label htmlFor="student-name">STUDENT NAME</label>
                 <input
                   id="student-name"
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Anil Kumar"
+                  onChange={(event) => setName(event.target.value)}
+                  placeholder="Enter full name"
                   maxLength={80}
                   required
                 />
 
-                <label htmlFor="student-course">
-                  Course
-                </label>
-
+                <label htmlFor="student-course">COURSE / DEPARTMENT</label>
                 <input
                   id="student-course"
                   value={course}
-                  onChange={(e) => setCourse(e.target.value)}
-                  placeholder="e.g. Computer Science"
+                  onChange={(event) => setCourse(event.target.value)}
+                  placeholder="Enter course"
                   maxLength={80}
                   required
                 />
 
-                <button
-                  className="primary-button"
-                  type="submit"
-                  disabled={busy}
-                >
-                  Add student <span>＋</span>
+                <button className="login-submit" type="submit" disabled={busy}>
+                  {busy
+                    ? 'PROCESSING...'
+                    : editingStudentId !== null
+                      ? 'UPDATE STUDENT'
+                      : 'ADD STUDENT'}
+                  <span>↗</span>
                 </button>
+
+                {editingStudentId !== null && (
+                  <button
+                    type="button"
+                    className="cancel-edit"
+                    onClick={cancelEdit}
+                    disabled={busy}
+                  >
+                    CANCEL EDITING
+                  </button>
+                )}
               </form>
             </section>
 
-            <section className="panel list-panel">
-
-              <div className="list-heading">
-                <div>
-                  <p className="eyebrow">DIRECTORY</p>
-                  <h3>Student records</h3>
-                </div>
-
+            {/* STUDENT DIRECTORY */}
+            <section className="workspace-panel records-panel" id="records">
+              <div className="panel-topline">
+                <span>ACADEMIC DIRECTORY</span>
                 <button
-                  className="refresh-button"
+                  className="text-action"
                   onClick={() => fetchStudents()}
                   disabled={busy}
                 >
-                  ↻ Refresh
+                  ↻ REFRESH
                 </button>
               </div>
 
-              <div className="table-wrap">
-                <table>
+              <div className="records-heading">
+                <h2>All students.</h2>
+                <span>{students.length} RECORDS</span>
+              </div>
+
+              {message && (
+                <div className={`dashboard-notice ${messageType}`}>
+                  {message}
+                </div>
+              )}
+
+              <div className="records-table-wrap">
+                <table className="records-table">
                   <thead>
                     <tr>
-                      <th>ID</th>
+                      <th>IDENTIFIER</th>
                       <th>STUDENT</th>
                       <th>COURSE</th>
-                      <th>ACTION</th>
+                      <th>ACTIONS</th>
                     </tr>
                   </thead>
 
                   <tbody>
-                    {students.length ? (
+                    {students.length > 0 ? (
                       students.map((student) => (
                         <tr key={student.id}>
-                          <td className="id-cell">
-                            #{student.id}
+                          <td className="record-id">
+                            #{String(student.id).padStart(3, '0')}
                           </td>
-
-                          <td className="student-cell">
-                            {student.name}
-                          </td>
-
-                          <td>{student.course}</td>
-
+                          <td className="record-name">{student.name}</td>
+                          <td className="record-course">{student.course}</td>
                           <td>
-                            <button
-                              className="delete-button"
-                              onClick={() => deleteStudent(student.id)}
-                              disabled={busy}
-                            >
-                              Delete
-                            </button>
+                            <div className="record-actions">
+                              <button
+                                className="record-edit"
+                                onClick={() => editStudent(student)}
+                                disabled={busy}
+                              >
+                                Edit
+                              </button>
+                              <button
+                                className="record-delete"
+                                onClick={() => deleteStudent(student.id)}
+                                disabled={busy}
+                              >
+                                Delete
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))
                     ) : (
                       <tr>
-                        <td
-                          colSpan="4"
-                          className="empty-state"
-                        >
-                          No student records found.
+                        <td colSpan="4" className="records-empty">
+                          No student records available. Add your first student.
                         </td>
                       </tr>
                     )}
@@ -521,18 +671,90 @@ export default function App() {
                 </table>
               </div>
 
+              <div className="records-footer">
+                <span>STUDENT DIRECTORY</span>
+                <span>END OF LIST / {students.length}</span>
+              </div>
             </section>
-
           </div>
-
         </section>
       )}
 
-      <footer>
-        <span>StudentDesk · Learning project</span>
-        <span>React + Express + JWT</span>
+      {/* FOOTER */}
+      <footer className="cinema-footer">
+        <span>STUDENTDESK © 2026</span>
+        <span>DESIGNED FOR ACADEMIC MANAGEMENT</span>
+        <span>REACT / EXPRESS / JWT</span>
       </footer>
 
+      {/* DUPLICATE / SUCCESS POPUP */}
+      {popup.show && (
+        <div className="glass-overlay" onClick={closePopup}>
+          <div
+            className={`glass-modal ${popup.type}`}
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="popup-title"
+            aria-describedby="popup-message"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="glass-content">
+              <div className="popup-status">
+                <span className="popup-status-dot" />
+                {popup.type === 'error'
+                  ? 'DUPLICATE VALIDATION'
+                  : 'OPERATION SUCCESSFUL'}
+              </div>
+
+              <div className={`glass-icon ${popup.type}`}>
+                <div className="neon-ring" />
+                <span>{popup.type === 'error' ? '!' : '✓'}</span>
+              </div>
+
+              <h2 id="popup-title">{popup.title}</h2>
+              <p id="popup-message">{popup.message}</p>
+
+              {popup.type === 'error' && popup.duplicateStudent && (
+                <div className="duplicate-details">
+                  <h3>MATCHING STUDENT DETAILS</h3>
+
+                  <div>
+                    <span>Student name</span>
+                    <strong>{popup.duplicateStudent.name}</strong>
+                  </div>
+
+                  <div>
+                    <span>Course</span>
+                    <strong>{popup.duplicateStudent.course}</strong>
+                  </div>
+
+                  {popup.duplicateStudent.id && (
+                    <div>
+                      <span>Existing record ID</span>
+                      <strong>#{popup.duplicateStudent.id}</strong>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="popup-footnote">
+                {popup.type === 'error'
+                  ? 'No duplicate student record was created.'
+                  : 'Your changes have been saved.'}
+              </div>
+
+              <button
+                className={`glass-button ${popup.type}`}
+                onClick={closePopup}
+                autoFocus
+              >
+                {popup.type === 'error' ? 'GOT IT' : 'CONTINUE'}
+                <span>→</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
